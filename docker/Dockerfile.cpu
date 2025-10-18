@@ -1,0 +1,120 @@
+# AutoDock-GPU CPU-only pipeline container
+#
+# Build arguments (can be overridden with --build-arg):
+#   UBUNTU_VERSION   Ubuntu base tag (default: 22.04)
+#   USERNAME         Non-root username to create (default: appuser)
+#   UID              UID for the non-root user (default: 1000)
+#   GID              GID for the non-root user (default: 1000)
+#   WORKDIR          Working directory to own and set as $WORKDIR (default: /workspace)
+#   ADGPU_NUMWI      Work-group size to build AutoDock-GPU with (default: 16)
+#
+# Example:
+#   docker build \
+#     --build-arg UID=$(id -u) \
+#     --build-arg GID=$(id -g) \
+#     --build-arg USERNAME=$USER \
+#     -f docker/Dockerfile.cpu -t autodock-gpu:cpu .
+
+ARG UBUNTU_VERSION=22.04
+FROM ubuntu:${UBUNTU_VERSION}
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG USERNAME=appuser
+ARG UID=1000
+ARG GID=1000
+ARG WORKDIR=/workspace
+ARG ADGPU_NUMWI=16
+
+SHELL ["/bin/bash", "-lc"]
+
+# Base OS deps and OpenCL (POCL) CPU runtime
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      build-essential \
+      git \
+      curl \
+      wget \
+      pkg-config \
+      make \
+      g++ \
+      clinfo \
+      ocl-icd-opencl-dev \
+      opencl-headers \
+      pocl-opencl-icd \
+      # scientific toolchain
+      python3 python3-pip python3-dev \
+      # chemistry tools
+      python3-rdkit \
+      openbabel python3-openbabel \
+      autodock-vina \
+      fpocket \
+      # autogrid and related (autodock packages provide autogrid4 on Ubuntu)
+      autodock \
+      # utils
+      bash-completion vim nano && \
+    rm -rf /var/lib/apt/lists/*
+
+# Python packages: meeko (and ensure pip is reasonably up to date)
+RUN python3 -m pip install --no-cache-dir --upgrade pip && \
+    python3 -m pip install --no-cache-dir meeko
+
+# Create non-root user and workspace
+RUN groupadd -g ${GID} ${USERNAME} && \
+    useradd -m -s /bin/bash -u ${UID} -g ${GID} ${USERNAME} && \
+    mkdir -p ${WORKDIR} && chown -R ${UID}:${GID} ${WORKDIR}
+
+# Copy source into image and build AutoDock-GPU (OpenCL CPU target)
+# Expect the build context to be the repo root (use -f docker/Dockerfile.cpu)
+WORKDIR /opt/AutoDock-GPU
+COPY . /opt/AutoDock-GPU
+
+# Build OpenCL CPU binary and expose it on PATH
+ENV PATH="/opt/AutoDock-GPU/bin:${PATH}"
+RUN make clean || true && \
+    make DEVICE=CPU OVERLAP=ON NUMWI=${ADGPU_NUMWI} \
+         CPU_INCLUDE_PATH=/usr/include \
+         CPU_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu -j"$(nproc)" && \
+    # Basic smoke tests to validate the environment
+    echo "Running smoke tests..." && \
+    clinfo | grep -iE "Platform Name|Device Name" || true && \
+    vina --help >/dev/null 2>&1 && \
+    fpocket -h >/dev/null 2>&1 && \
+    (command -v autogrid4 >/dev/null 2>&1 && autogrid4 -h >/dev/null 2>&1 || true) && \
+    python3 - <<'PY'
+import sys
+ok = True
+try:
+    import rdkit
+    from rdkit import Chem
+except Exception as e:
+    ok = False
+    print("RDKit import failed:", e)
+try:
+    import meeko
+except Exception as e:
+    ok = False
+    print("Meeko import failed:", e)
+try:
+    import openbabel
+except Exception as e:
+    ok = False
+    print("OpenBabel import failed:", e)
+sys.exit(0 if ok else 1)
+PY
+
+# Entrypoint wrapper
+COPY scripts/entrypoint.sh /usr/local/bin/entrypoint
+RUN chmod +x /usr/local/bin/entrypoint
+
+# Switch to non-root user and working directory by default
+WORKDIR ${WORKDIR}
+USER ${USERNAME}
+
+ENV OMP_NUM_THREADS="$(nproc)"
+# POCL/OpenCL-related knobs
+ENV POCL_MAX_PTHREAD_COUNT="${OMP_NUM_THREADS}"
+ENV POCL_CHOOSER="basic"
+
+ENTRYPOINT ["/usr/local/bin/entrypoint"]
+CMD ["bash"]

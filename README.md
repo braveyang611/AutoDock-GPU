@@ -185,6 +185,43 @@ to option `-M` or `--ffile`.
 Visit [the Meeko documentation](https://meeko.readthedocs.io) for more
 information and tutorials covering AutoDock-GPU usage.
 
+## Docker (CPU-only) pipeline container
+
+A CPU-only Docker image that includes POCL (OpenCL), RDKit, OpenBabel, Meeko,
+AutoDock Vina, Autogrid4, and Fpocket is provided to run the pipeline tools
+and to build/run AutoDock-GPU using the OpenCL CPU backend.
+
+Build with Make:
+
+    make docker-cpu
+
+Or build directly with Docker:
+
+    docker build \
+      --build-arg UID=$(id -u) \
+      --build-arg GID=$(id -g) \
+      --build-arg USERNAME=$USER \
+      -f docker/Dockerfile.cpu -t autodock-gpu:cpu .
+
+Supported build args (defaults shown in parentheses):
+- UBUNTU_VERSION (22.04): Ubuntu base tag
+- UID (1000): numeric UID for the non-root user
+- GID (1000): numeric GID for the non-root user
+- USERNAME (appuser): username for the non-root user
+- WORKDIR (/workspace): working directory inside the image
+- ADGPU_NUMWI (16): work-group size for the AutoDock-GPU build
+
+Run the image:
+
+    docker run --rm -it -v "$PWD":/workspace autodock-gpu:cpu
+
+If no command is provided, the entrypoint prints tool availability. To run the
+AutoDock-GPU binary built in the image:
+
+    docker run --rm -it autodock-gpu:cpu autodock_cpu_16wi --help
+
+A minimal smoke test (e.g., `vina --help`) is executed during `docker build`.
+
 # Contributing
 
 * If you have a bug report, please check the [open issues](https://github.com/ccsb-scripps/AutoDock-GPU/issues), and if it has not been reported yet, open a new one.
