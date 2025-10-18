@@ -64,3 +64,44 @@ $(info GPU_INCLUDE_PATH and GPU_LIBRARY_PATH)
 $(info )
 include Makefile.OpenCL
 endif
+
+# -----------------------------
+# Docker buildx helper targets
+# -----------------------------
+DOCKER_FILE ?= docker/Dockerfile.cpu
+IMAGE ?= autodock-gpu/cpu:latest
+IMAGE_ARM64 ?= autodock-gpu/cpu:arm64
+BUILDER ?= adgpu-multi
+
+.PHONY: docker-buildx-setup docker-buildx-build-multi docker-buildx-build-arm64-local docker-smoke-test-arm64 docker-run-arm64
+
+# Create and use a buildx builder and install binfmt for QEMU emulation
+# Safe to re-run
+docker-buildx-setup:
+	    @docker buildx ls | grep -q "$(BUILDER)" || docker buildx create --name "$(BUILDER)" --use --driver docker-container
+	    @docker buildx use "$(BUILDER)"
+	    @docker run --privileged --rm tonistiigi/binfmt --install all
+
+# Build and push a multi-arch image (set IMAGE to a registry/repo you can push to)
+docker-buildx-build-multi: docker-buildx-setup
+	    docker buildx build -f "$(DOCKER_FILE)" \
+	      --platform linux/amd64,linux/arm64 \
+	      -t "$(IMAGE)" \
+	      --push \
+	      .
+
+# Build linux/arm64 locally and load it into the Docker engine (useful on Apple Silicon)
+docker-buildx-build-arm64-local: docker-buildx-setup
+	    docker buildx build -f "$(DOCKER_FILE)" \
+	      --platform linux/arm64 \
+	      -t "$(IMAGE_ARM64)" \
+	      --load \
+	      .
+
+# Run the arm64 smoke test under emulation (on Intel) or natively (on Apple Silicon)
+docker-smoke-test-arm64:
+	    docker run --rm --platform linux/arm64 "$(IMAGE_ARM64)" /usr/local/bin/smoke-test.sh
+
+# Convenience: run an interactive shell for the arm64 image
+docker-run-arm64:
+	    docker run -it --rm --platform linux/arm64 "$(IMAGE_ARM64)" bash

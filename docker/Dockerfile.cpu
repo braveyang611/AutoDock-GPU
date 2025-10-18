@@ -1,0 +1,79 @@
+# Multi-arch CPU/OpenCL image for AutoDock-GPU (linux/amd64 and linux/arm64)
+# - Ubuntu 24.04 base
+# - POCL ICD for OpenCL CPU
+# - Chem/bio tooling via conda-forge/bioconda
+# - Build AutoDock-GPU OpenCL target
+
+FROM ubuntu:24.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG TARGETARCH
+
+SHELL ["/bin/bash", "-lc"]
+
+# Base OS deps + OpenCL (POCL) + build toolchain
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl wget git \
+      build-essential cmake make g++ pkg-config \
+      ocl-icd-opencl-dev ocl-icd-libopencl1 clinfo pocl-opencl-icd \
+      python3-minimal \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Mambaforge (multi-arch: x86_64 / aarch64)
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) MAMBA_ARCH=x86_64;; \
+      arm64) MAMBA_ARCH=aarch64;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}"; exit 1;; \
+    esac; \
+    curl -fsSL -o /tmp/mambaforge.sh \
+      https://github.com/conda-forge/miniforge/releases/latest/download/Mambaforge-Linux-${MAMBA_ARCH}.sh; \
+    bash /tmp/mambaforge.sh -b -p /opt/conda; \
+    rm -f /tmp/mambaforge.sh
+ENV PATH=/opt/conda/bin:${PATH}
+
+# Install chemistry/biotech stack from conda-forge/bioconda
+# Minimal versions pinned that are known to provide linux/arm64 builds
+RUN set -eux; \
+    mamba install -y -n base -c conda-forge -c bioconda \
+      "python>=3.10" \
+      "rdkit>=2022.09" \
+      "openbabel>=3.1" \
+      "vina>=1.2" \
+      "fpocket>=4.0" \
+      "plip>=2.2" \
+      "oddt>=0.7" \
+      "autogrid>=4.2" \
+    && mamba clean -y --all
+
+# Copy source and build AutoDock-GPU (OpenCL target using POCL)
+WORKDIR /opt/AutoDock-GPU
+COPY . /opt/AutoDock-GPU
+
+# Build OpenCL target; ensure we link against system OpenCL ICD loader
+RUN set -eux; \
+    uarch=$(uname -m); \
+    if [ "$uarch" = "x86_64" ]; then libdir=/usr/lib/x86_64-linux-gnu; else libdir=/usr/lib/aarch64-linux-gnu; fi; \
+    make clean || true; \
+    make -j"$(nproc)" DEVICE=OPENCL \
+      GPU_INCLUDE_PATH=/usr/include \
+      GPU_LIBRARY_PATH=${libdir}
+
+# Convenience: expose binaries on PATH
+RUN set -eux; \
+    for f in /opt/AutoDock-GPU/bin/autodock_*; do \
+      [ -f "$f" ] && ln -sf "$f" /usr/local/bin/; \
+    done; \
+    [ -f /opt/AutoDock-GPU/bin/adgpu_analysis ] && ln -sf /opt/AutoDock-GPU/bin/adgpu_analysis /usr/local/bin/ || true
+
+# Ensure POCL is the active ICD at runtime
+ENV OCL_ICD_VENDORS=/etc/OpenCL/vendors
+
+# Smoke test script (clinfo, vina, rdkit/openbabel/oddt, fpocket, autogrid, AutoDock-GPU)
+COPY docker/smoke-test.sh /usr/local/bin/smoke-test.sh
+RUN chmod +x /usr/local/bin/smoke-test.sh
+
+# Default to bash; users can run smoke-test.sh manually or via Makefile targets
+CMD ["bash"]
