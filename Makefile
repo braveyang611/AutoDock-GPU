@@ -64,3 +64,26 @@ $(info GPU_INCLUDE_PATH and GPU_LIBRARY_PATH)
 $(info )
 include Makefile.OpenCL
 endif
+
+# ----------------------------------------------------------------------
+# Docker targets
+# Build a CPU-only pipeline image with OpenCL (POCL) and tooling installed
+
+DOCKER ?= docker
+DOCKER_IMAGE_CPU ?= autodock-gpu:cpu
+UBUNTU_VERSION ?= 22.04
+ADGPU_NUMWI ?= 16
+BUILD_UID ?= $(shell id -u)
+BUILD_GID ?= $(shell id -g)
+BUILD_USERNAME ?= $(shell whoami)
+
+.PHONY: docker-cpu
+
+docker-cpu:
+    $(DOCKER) build \
+        --build-arg UBUNTU_VERSION=$(UBUNTU_VERSION) \
+        --build-arg UID=$(BUILD_UID) \
+        --build-arg GID=$(BUILD_GID) \
+        --build-arg USERNAME=$(BUILD_USERNAME) \
+        --build-arg ADGPU_NUMWI=$(ADGPU_NUMWI) \
+        -f docker/Dockerfile.cpu -t $(DOCKER_IMAGE_CPU) .
